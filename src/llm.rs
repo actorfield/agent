@@ -92,14 +92,27 @@ fn assemble_openai_stream(lines: impl Iterator<Item = std::io::Result<String>>) 
     let (mut content, mut reasoning) = (String::new(), String::new());
     let (mut calls, mut finish, mut usage, mut any): (Vec<Value>, Value, Value, bool) = (vec![], Value::Null, Value::Null, false);
     let append = |v: &mut Value, more: &str| *v = json!(format!("{}{more}", v.as_str().unwrap_or_default()));
+    // Set at `[DONE]`: the reply is whole, and the rest of the body is read only
+    // so the connection is not dropped before the server has finished sending.
+    // A gateway that meters usage records it when the response ends, so hanging
+    // up at the marker could leave the call uncounted.
+    let mut done = false;
     for line in lines {
-        let line = line.map_err(|e| match e.kind() {
-            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => format!("stream stalled: nothing for {}s", stream_idle().as_secs()),
-            _ => format!("stream broken: {e}"),
-        })?;
+        let line = match line {
+            // The reply is already here: a broken tail changes nothing.
+            Err(_) if done => break,
+            line => line.map_err(|e| match e.kind() {
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => format!("stream stalled: nothing for {}s", stream_idle().as_secs()),
+                _ => format!("stream broken: {e}"),
+            })?,
+        };
+        if done {
+            continue;
+        }
         let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
         if data == "[DONE]" {
-            break;
+            done = true;
+            continue;
         }
         if data.is_empty() {
             continue;
@@ -418,6 +431,21 @@ mod tests {
         assert_eq!(parsed.tool_calls[0].input["command"], "ls");
         let u = parsed.usage.unwrap();
         assert_eq!((u.input_tokens, u.output_tokens, u.cached_tokens), (100, 9, 64));
+    }
+
+    #[test]
+    fn a_stream_is_read_to_its_end_past_the_done_marker() {
+        let lines = [
+            r#"data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}"#,
+            "data: [DONE]",
+            "",
+            "data: not a chunk",
+        ];
+        let mut read = 0;
+        let broken_tail = std::iter::once_with(|| Err(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset")));
+        let v = assemble_openai_stream(lines.iter().inspect(|_| read += 1).map(|l| Ok(l.to_string())).chain(broken_tail)).unwrap();
+        assert_eq!(v["choices"][0]["message"]["content"], "OK");
+        assert_eq!(read, lines.len());
     }
 
     #[test]
