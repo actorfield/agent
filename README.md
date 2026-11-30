@@ -103,6 +103,7 @@ The provider is inferred automatically from `LLM_URL`:
 | `LLM_URL` | `https://api.anthropic.com/v1/messages` | LLM endpoint (Anthropic-compatible; provider inferred from the URL) |
 | `LLM_MODEL` | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | Model ID |
 | `LLM_API_KEY` | — | API key (omit if auth is handled by proxy) |
+| `LLM_API_KEY_FILE` | — | File holding the key, re-read on every request (for a credential rotated on disk, e.g. a projected service-account token a gateway verifies); takes the place of `LLM_API_KEY` |
 | `AGENT_DIR` | `/var/actor/.agent` | Path to system prompt + skills directory |
 | `AGENT_TOOL_BUDGET` | `200` | Max tool calls per run (the top-level run and each sub-agent get their own) |
 | `AGENT_MAX_FANOUT` | `8` | Max sub-agents a single run may delegate |

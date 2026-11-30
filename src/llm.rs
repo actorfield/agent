@@ -50,10 +50,21 @@ pub fn llm_request(url: &str) -> ureq::Request {
 
 fn authorized(req: ureq::Request) -> ureq::Request {
     let req = req.set("Content-Type", "application/json");
-    if let Ok(key) = std::env::var("LLM_API_KEY") {
-        req.set("Authorization", &format!("Bearer {key}"))
-    } else {
-        req
+    let file = std::env::var("LLM_API_KEY_FILE").ok();
+    match bearer(file.as_deref(), std::env::var("LLM_API_KEY").ok()) {
+        Some(key) => req.set("Authorization", &format!("Bearer {key}")),
+        None => req,
+    }
+}
+
+/// The bearer credential: the contents of `file` when one is named, read on
+/// every request so a credential rotated on disk (a projected service-account
+/// token, say) is never stale; else `key`. A named file that cannot be read
+/// sends none, rather than falling back to something else.
+fn bearer(file: Option<&str>, key: Option<String>) -> Option<String> {
+    match file {
+        Some(path) => std::fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        None => key,
     }
 }
 
@@ -309,6 +320,27 @@ pub fn single_call(content_block: Value, question: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_file_is_read_each_time_and_wins_over_the_key() {
+        let dir = std::env::temp_dir().join(format!("agent-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("token");
+        let file = path.to_str().unwrap();
+        std::fs::write(&path, "first\n").unwrap();
+        assert_eq!(bearer(Some(file), Some("static".into())).as_deref(), Some("first"));
+        // Rotated on disk: the next request sends the new one.
+        std::fs::write(&path, "second").unwrap();
+        assert_eq!(bearer(Some(file), None).as_deref(), Some("second"));
+        // Named but unreadable or empty: none, not the static key.
+        std::fs::write(&path, " \n").unwrap();
+        assert_eq!(bearer(Some(file), Some("static".into())), None);
+        assert_eq!(bearer(Some("/nonexistent/token"), Some("static".into())), None);
+        // No file: the key, as before.
+        assert_eq!(bearer(None, Some("static".into())).as_deref(), Some("static"));
+        assert_eq!(bearer(None, None), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn ok_response_is_done() {
